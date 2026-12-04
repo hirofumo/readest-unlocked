@@ -452,6 +452,28 @@ jobs:
           repository: ${{ env.UPSTREAM_REPO }}
           ref: ${{ needs.detect.outputs.upstream_sha }}
 
+      # `cargo` checks git dependencies out below
+      # `~/.cargo/git/checkouts/<name>-<hash>/<rev>/` through libgit2, which
+      # honours git's `core.longpaths` but not the OS long-path support that Rust
+      # and Cargo themselves already opt into. Upstream started taking every
+      # turso crate from a git rev on 2026-12-04 (4ebc85f); that tree carries a
+      # 191-character conformance snapshot path, and the 73-character prefix above
+      # it lands on 264 — four past MAX_PATH. Both Windows legs died at `Build`
+      # with
+      #   error: failed to load source for dependency `turso`
+      #   Caused by: path too long: '.../indexes__use-partial-idx...snap'; class=Filesystem (30)
+      # while every other leg stayed green (NightlyBuild run 47263704443, #17).
+      # Cargo 1.102 sets this itself (rust-lang/cargo#17752), but the runner's
+      # stable is 1.100.1, so set it here. It sits before the submodule init so a
+      # future submodule with deep paths is covered by the same knob.
+      - name: Enable long paths for git (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          # Fail here rather than 40 minutes into `Build` if the write did not take.
+          test "$(git config --global --get core.longpaths)" = true
+
       - name: Initialize the submodules
         run: git submodule update --init --recursive
 

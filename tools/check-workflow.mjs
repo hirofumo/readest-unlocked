@@ -1,15 +1,26 @@
 #!/usr/bin/env node
 /**
- * Asserts the one invariant that keeps a dry run dry: every command in the build
- * workflow that writes to a release is guarded by the `publish` output of
- * `detect`, which is `true` only on `main`.
+ * Asserts two invariants of the build workflow that are invisible when they are
+ * right and expensive when they are wrong.
  *
- * Why this exists: the guard is what makes pushing to a `topic/**` branch safe,
- * and it is invisible when it is right. A platform added later, or a new upload
- * step copied from an old one, would happily publish from a scratch branch — and
- * nobody would notice until a release had assets from a branch nobody built for
- * users. This check runs in preflight every day, so the invariant fails loudly
- * instead.
+ * 1. **Only `main` publishes.** Every command that writes to a release is
+ *    guarded by the `publish` output of `detect`, which is `true` only on
+ *    `main`. The guard is what makes pushing to a `topic/**` branch safe; a
+ *    platform added later, or a new upload step copied from an old one, would
+ *    happily publish from a scratch branch — and nobody would notice until a
+ *    release had assets from a branch nobody built for users.
+ *
+ * 2. **Every Windows leg enables git's long-path support.** `cargo` checks git
+ *    dependencies out through libgit2, which rejects paths past `MAX_PATH`
+ *    unless `core.longpaths` is on — Cargo only sets that itself from 1.102
+ *    (rust-lang/cargo#17752), and the runner's stable is 1.100.1. On
+ *    2026-12-04 upstream moved every turso crate onto a git rev whose tree has
+ *    a 191-character snapshot path; that put the checkout 4 characters past
+ *    the limit and killed both Windows legs while everything else stayed green
+ *    (run 47263704443, issue #17). See TECHNICAL.md §5.
+ *
+ * This check runs in preflight every day, so both invariants fail loudly the
+ * next morning instead of costing a 30-minute release build.
  *
  * How it decides, and what it cannot see:
  *
@@ -36,6 +47,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const PUBLISH = 'publish';
+/**
+ * The Windows long-path knob, as it must appear in a step's `run:` block.
+ * See the assertion at the bottom of this file for why it has to exist.
+ */
+const LONG_PATHS = /^\s*git config --global core\.longpaths true\s*$/;
 /** Line-level patterns for "this command writes to the release". */
 const RELEASE_WRITES = [
   /\bgh\s+release\s+(create|upload|edit|delete|delete-asset)\b/,
@@ -116,6 +132,10 @@ if (policyText !== expected) {
 
 const guarded = [];
 const unguarded = [];
+/** Steps that turn on git's long-path support, per job. */
+const longPathSteps = new Map();
+/** Jobs whose matrix expands to a Windows leg, per the `os:` rows in it. */
+const windowsJobs = new Set();
 let inJobs = false;
 let job = '(workflow)';
 let jobGuard = '';
@@ -124,6 +144,9 @@ let stepGuard = '';
 let stepBody = [];
 
 const flushStep = () => {
+  if (stepBody.some((entry) => LONG_PATHS.test(entry.text))) {
+    longPathSteps.set(job, [...(longPathSteps.get(job) ?? []), { step, guard: stepGuard }]);
+  }
   for (const entry of stepBody) {
     // Comments in a `run:` block talk about these commands; only real ones count.
     if (entry.text.trimStart().startsWith('#')) continue;
@@ -170,6 +193,17 @@ for (let i = 0; i < lines.length; i += 1) {
     jobGuard = '';
     step = '(job-level)';
     stepGuard = '';
+    continue;
+  }
+
+  // A matrix row that runs on a Windows runner. Matched on the `os:` value
+  // rather than on `matrix.config.name`, because the name is this repository's
+  // own label while `os:` is what GitHub resolves to a Windows image. The `- `
+  // is the list entry the matrix row is written as; a step entry is always a
+  // six-space `- ` and a matrix row is deeper, so the prefix is optional here
+  // and the `continue` keeps this line out of the step walk below.
+  if (inJobs && /^\s*(-\s+)?os:\s*windows/i.test(line)) {
+    windowsJobs.add(job);
     continue;
   }
 
@@ -220,6 +254,11 @@ flushStep();
 console.log(`[workflow] checked ${file}`);
 console.log(`[workflow] publishing is gated on: ${policyText}`);
 console.log(`[workflow] ${guarded.length} release write(s) found, all guarded`);
+console.log(
+  `[workflow] long paths enabled on the Windows leg(s) of: ${
+    [...windowsJobs].filter((jobName) => longPathSteps.has(jobName)).join(', ') || '(none)'
+  }`,
+);
 
 if (process.argv.includes('--list')) {
   for (const entry of guarded) console.log(`  L${entry.line} ${entry.job}/${entry.step} -> ${entry.guard}`);
@@ -233,6 +272,45 @@ if (unguarded.length) {
         .join('\n') +
       '\n  Wrap each in the `upload()` helper the other legs use, or gate the step.',
   );
+}
+
+/* Every Windows leg must enable git's long-path support. ------------------ */
+
+// Why: `cargo` checks git dependencies out through libgit2, which rejects any
+// path past `MAX_PATH` (260) unless git's `core.longpaths` is on. Rust and Cargo
+// opt into the OS long-path support themselves; libgit2 does not, and Cargo only
+// sets this knob from 1.102 on (rust-lang/cargo#17752) while the runner's stable
+// is 1.100.1. Upstream moved every turso crate onto a git rev on 2026-12-04
+// (4ebc85f); that tree has a 191-character conformance snapshot path, and the
+// checkout prefix puts it 4 characters past the limit, so both Windows legs died
+// at `Build` while every other leg stayed green (NightlyBuild run 47263704443,
+// issue #17). The failure costs a whole 30-minute run per rediscovery, and it is
+// invisible from the recipe sources — hence this assertion, in the cheap daily
+// job where it costs a second.
+for (const jobName of windowsJobs) {
+  const steps = longPathSteps.get(jobName) ?? [];
+  if (!steps.length) {
+    failures.push(
+      `${jobName} runs on a Windows runner but never sets \`core.longpaths\`.\n` +
+        '  Add a step whose run block contains `git config --global core.longpaths true`,\n' +
+        '  gated on `runner.os == \'Windows\'` if the job is cross-platform.\n' +
+        '  Without it, any git dependency whose checkout path exceeds 260 characters\n' +
+        '  fails at `Build` — Cargo 1.100 does not set the knob itself.',
+    );
+    continue;
+  }
+  // The knob has to be unconditional for a Windows runner: it must be on before
+  // the first `cargo` command, not behind a condition that can be false.
+  const conditional = steps.filter((entry) => /matrix\.config/.test(entry.guard));
+  if (conditional.length === steps.length) {
+    failures.push(
+      `${jobName} only sets \`core.longpaths\` behind a per-leg condition:\n` +
+        conditional.map((entry) => `  ${entry.step} -> if: ${entry.guard}`).join('\n') +
+        '\n  Gate it on `runner.os == \'Windows\'` instead: every Windows leg needs it,\n' +
+        '  and a matrix condition that happens to exclude one leg is not a reason to\n' +
+        '  skip the knob there.',
+    );
+  }
 }
 
 if (failures.length) {
