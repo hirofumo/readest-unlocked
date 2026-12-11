@@ -1458,6 +1458,44 @@ function patchIosOnDeviceLlm(root) {
   log('OnDeviceLLM.swift: dropped the iOS 27 overflow branch the 26 SDK cannot compile');
 }
 
+/* ---------------------------------------------------------- patch PostCSS CLI */
+
+function patchPostcssCli(root) {
+  const file = path.join(root, 'apps', 'readest-app', 'package.json');
+  const { text, eol } = readText(file);
+  const scripts = [
+    ['annotation-layer', 'copy-flatten-pdfjs-annotation-layer-css'],
+    ['text-layer', 'copy-flatten-pdfjs-text-layer-css'],
+  ];
+  let patched = text;
+  let changed = false;
+  for (const [label, name] of scripts) {
+    const oldAnchor = `"${name}": "npx postcss `;
+    const newAnchor = `"${name}": "node ./node_modules/postcss-cli/index.js `;
+    const oldCount = patched.split(oldAnchor).length - 1;
+    const newCount = patched.split(newAnchor).length - 1;
+    if (oldCount === 1 && newCount === 0) {
+      patched = replaceOnce(
+        patched,
+        oldAnchor,
+        newAnchor,
+        `package.json PostCSS ${label} CLI`,
+      );
+      changed = true;
+    } else if (oldCount !== 0 || newCount !== 1) {
+      fail(
+        `package.json: PostCSS ${label} CLI anchor is missing, mixed, or ambiguous; update tools/unlock.mjs.`,
+      );
+    }
+  }
+  if (changed) {
+    writeText(file, patched, eol);
+    log('package.json: PostCSS scripts use the direct CLI entry point');
+  } else {
+    log('package.json: PostCSS CLI already uses its direct entry point');
+  }
+}
+
 /* ------------------------------------------------------- build environment */
 
 /**
@@ -1547,6 +1585,7 @@ patchAndroidUpdaterKeys(root);
 patchTranslations(root);
 patchIosPageFlipModel(root);
 patchIosOnDeviceLlm(root);
+patchPostcssCli(root);
 const skippedCosmetic = patchCosmeticUi(root);
 writeBuildEnv(root);
 

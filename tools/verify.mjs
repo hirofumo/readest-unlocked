@@ -653,6 +653,38 @@ if (onDeviceLlmSrc === null) {
 
 /* 6. build environment ------------------------------------------------------ */
 
+// Invoke the installed CLI entry point directly: npm's npx bin resolution
+// failed on the Windows x64 runner by looking for apps/postcss-cli/index.js.
+const appPackageFile = path.join(root, 'apps', 'readest-app', 'package.json');
+const appPackageSrc = read(appPackageFile);
+if (appPackageSrc === null) {
+  fail(`missing ${appPackageFile}`);
+} else {
+  let appPackage;
+  try {
+    appPackage = JSON.parse(appPackageSrc);
+  } catch (error) {
+    fail(`apps/readest-app/package.json is invalid JSON: ${error.message}`);
+  }
+  if (appPackage) {
+    const scripts = appPackage.scripts ?? {};
+    for (const [name, script] of [
+      ['copy-flatten-pdfjs-annotation-layer-css', scripts['copy-flatten-pdfjs-annotation-layer-css']],
+      ['copy-flatten-pdfjs-text-layer-css', scripts['copy-flatten-pdfjs-text-layer-css']],
+    ]) {
+      if (typeof script === 'string' && script.startsWith('node ./node_modules/postcss-cli/index.js ')) {
+        ok(`${name} invokes the PostCSS CLI directly`);
+      } else {
+        fail(`${name} must invoke node ./node_modules/postcss-cli/index.js directly`);
+      }
+    }
+    for (const dependency of ['postcss', 'postcss-cli', 'postcss-nested']) {
+      if (appPackage.devDependencies?.[dependency]) ok(`package.json declares ${dependency} for PostCSS vendor staging`);
+      else fail(`package.json does not declare ${dependency} for PostCSS vendor staging`);
+    }
+  }
+}
+
 // The keys unlock.mjs writes and the value each has to hold. `SELF_HOSTED` and
 // its public twin are what `isSelfHosted()` falls back to inside the shipped
 // bundle; `NEXT_PUBLIC_APP_PLATFORM` keeps a build from ever resolving as the
