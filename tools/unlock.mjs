@@ -1460,6 +1460,8 @@ function patchIosOnDeviceLlm(root) {
 
 /* ---------------------------------------------------------- patch PostCSS CLI */
 
+// Older tags call npx, which broke on Windows with npm 11.21. Upstream
+// #8652 calls the installed binary from the package script, so keep that form.
 function patchPostcssCli(root) {
   const file = path.join(root, 'apps', 'readest-app', 'package.json');
   const { text, eol } = readText(file);
@@ -1471,28 +1473,31 @@ function patchPostcssCli(root) {
   let changed = false;
   for (const [label, name] of scripts) {
     const oldAnchor = `"${name}": "npx postcss `;
-    const newAnchor = `"${name}": "node ./node_modules/postcss-cli/index.js `;
+    const directAnchor = `"${name}": "node ./node_modules/postcss-cli/index.js `;
+    const upstreamAnchor = `"${name}": "postcss `;
     const oldCount = patched.split(oldAnchor).length - 1;
-    const newCount = patched.split(newAnchor).length - 1;
-    if (oldCount === 1 && newCount === 0) {
-      patched = replaceOnce(
-        patched,
-        oldAnchor,
-        newAnchor,
-        `package.json PostCSS ${label} CLI`,
-      );
-      changed = true;
-    } else if (oldCount !== 0 || newCount !== 1) {
+    const directCount = patched.split(directAnchor).length - 1;
+    const upstreamCount = patched.split(upstreamAnchor).length - 1;
+    if (oldCount + directCount + upstreamCount !== 1) {
       fail(
         `package.json: PostCSS ${label} CLI anchor is missing, mixed, or ambiguous; update tools/unlock.mjs.`,
       );
+    }
+    if (oldCount === 1) {
+      patched = replaceOnce(
+        patched,
+        oldAnchor,
+        directAnchor,
+        `package.json PostCSS ${label} CLI`,
+      );
+      changed = true;
     }
   }
   if (changed) {
     writeText(file, patched, eol);
     log('package.json: PostCSS scripts use the direct CLI entry point');
   } else {
-    log('package.json: PostCSS CLI already uses its direct entry point');
+    log('package.json: PostCSS scripts already bypass npx');
   }
 }
 

@@ -653,8 +653,8 @@ if (onDeviceLlmSrc === null) {
 
 /* 6. build environment ------------------------------------------------------ */
 
-// Invoke the installed CLI entry point directly: npm's npx bin resolution
-// failed on the Windows x64 runner by looking for apps/postcss-cli/index.js.
+// Both the recipe's direct Node invocation and upstream #8652's package-local
+// binary avoid the broken npx launcher. Check that both CSS jobs still run.
 const appPackageFile = path.join(root, 'apps', 'readest-app', 'package.json');
 const appPackageSrc = read(appPackageFile);
 if (appPackageSrc === null) {
@@ -667,15 +667,15 @@ if (appPackageSrc === null) {
     fail(`apps/readest-app/package.json is invalid JSON: ${error.message}`);
   }
   if (appPackage) {
-    const scripts = appPackage.scripts ?? {};
-    for (const [name, script] of [
-      ['copy-flatten-pdfjs-annotation-layer-css', scripts['copy-flatten-pdfjs-annotation-layer-css']],
-      ['copy-flatten-pdfjs-text-layer-css', scripts['copy-flatten-pdfjs-text-layer-css']],
-    ]) {
-      if (typeof script === 'string' && script.startsWith('node ./node_modules/postcss-cli/index.js ')) {
-        ok(`${name} invokes the PostCSS CLI directly`);
+    for (const layer of ['annotation', 'text']) {
+      const name = `copy-flatten-pdfjs-${layer}-layer-css`;
+      const css = `${layer}_layer_builder.css`;
+      const args = `"../../packages/foliate-js/vendor/pdfjs/${css}" --no-map -u postcss-nested > ./public/vendor/pdfjs/${css}`;
+      const cmd = appPackage.scripts?.[name];
+      if (cmd === `postcss ${args}` || cmd === `node ./node_modules/postcss-cli/index.js ${args}`) {
+        ok(`${name} stages the PDF.js stylesheet without npx`);
       } else {
-        fail(`${name} must invoke node ./node_modules/postcss-cli/index.js directly`);
+        fail(`${name} must flatten ${css} with the installed PostCSS CLI and without npx`);
       }
     }
     for (const dependency of ['postcss', 'postcss-cli', 'postcss-nested']) {
