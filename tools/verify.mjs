@@ -653,8 +653,7 @@ if (onDeviceLlmSrc === null) {
 
 /* 6. build environment ------------------------------------------------------ */
 
-// Both the recipe's direct Node invocation and upstream #8652's package-local
-// binary avoid the broken npx launcher. Check that both CSS jobs still run.
+// Check both stylesheets on the CLI path and upstream #9035's Node API path.
 const appPackageFile = path.join(root, 'apps', 'readest-app', 'package.json');
 const appPackageSrc = read(appPackageFile);
 if (appPackageSrc === null) {
@@ -667,18 +666,53 @@ if (appPackageSrc === null) {
     fail(`apps/readest-app/package.json is invalid JSON: ${error.message}`);
   }
   if (appPackage) {
+    const setup = read(path.join(path.dirname(appPackageFile), 'scripts', 'setup-pdfjs.mjs'));
+    const scripts = appPackage.scripts ?? {};
+    const usesApi = setup !== null || appPackageSrc.includes('setup-pdfjs.mjs');
+    if (usesApi) {
+      for (const name of ['setup-vendors', 'setup-pdfjs']) {
+        if (scripts[name] === 'node scripts/setup-pdfjs.mjs') ok(`${name} runs the PDF.js setup script`);
+        else fail(`${name} must run node scripts/setup-pdfjs.mjs`);
+      }
+      if (setup === null) fail('missing scripts/setup-pdfjs.mjs');
+      const source = lf(setup ?? '');
+      if (/\bnpx\b/.test(source)) fail('setup-pdfjs.mjs must not invoke npx');
+      const processing = [
+        'const processor = postcss([nested()]);',
+        "for (const file of ['annotation_layer_builder.css', 'text_layer_builder.css']) {",
+        '  const from = `${foliate}/vendor/pdfjs/${file}`;',
+        "  const result = await processor.process(readFileSync(from, 'utf8'), { from, map: false });",
+        '  writeFileSync(`${dest}/${file}`, result.css);',
+        '}',
+      ].join('\n');
+      for (const anchor of [
+        "import postcss from 'postcss';",
+        "import nested from 'postcss-nested';",
+        "const foliate = '../../packages/foliate-js';",
+        "const dest = 'public/vendor/pdfjs';",
+        processing,
+      ]) {
+        if (source.match(new RegExp(`^${escapeRegExp(anchor)}$`, 'gm'))?.length !== 1) {
+          fail(`setup-pdfjs.mjs: missing or ambiguous anchor: ${anchor}`);
+        }
+      }
+    }
     for (const layer of ['annotation', 'text']) {
       const name = `copy-flatten-pdfjs-${layer}-layer-css`;
+      if (usesApi) {
+        if (Object.hasOwn(scripts, name)) fail(`unexpected legacy script alongside setup-pdfjs.mjs: ${name}`);
+        continue;
+      }
       const css = `${layer}_layer_builder.css`;
       const args = `"../../packages/foliate-js/vendor/pdfjs/${css}" --no-map -u postcss-nested > ./public/vendor/pdfjs/${css}`;
-      const cmd = appPackage.scripts?.[name];
+      const cmd = scripts[name];
       if (cmd === `postcss ${args}` || cmd === `node ./node_modules/postcss-cli/index.js ${args}`) {
         ok(`${name} stages the PDF.js stylesheet without npx`);
       } else {
         fail(`${name} must flatten ${css} with the installed PostCSS CLI and without npx`);
       }
     }
-    for (const dependency of ['postcss', 'postcss-cli', 'postcss-nested']) {
+    for (const dependency of ['postcss', 'postcss-nested', usesApi ? 'cpx2' : 'postcss-cli']) {
       if (appPackage.devDependencies?.[dependency]) ok(`package.json declares ${dependency} for PostCSS vendor staging`);
       else fail(`package.json does not declare ${dependency} for PostCSS vendor staging`);
     }

@@ -1469,6 +1469,30 @@ function patchPostcssCli(root) {
     ['annotation-layer', 'copy-flatten-pdfjs-annotation-layer-css'],
     ['text-layer', 'copy-flatten-pdfjs-text-layer-css'],
   ];
+  // Upstream #9035 moved both layers into one Node script and removed postcss-cli.
+  const setup = path.join(path.dirname(file), 'scripts', 'setup-pdfjs.mjs');
+  if (existsSync(setup) || text.includes('setup-pdfjs.mjs')) {
+    const commands = JSON.parse(text).scripts;
+    const launcher = 'node scripts/setup-pdfjs.mjs';
+    if (
+      commands?.['setup-pdfjs'] !== launcher ||
+      commands?.['setup-vendors'] !== launcher ||
+      scripts.some(([, name]) => Object.hasOwn(commands, name))
+    ) {
+      fail('package.json: expected both PDF.js setup scripts to use setup-pdfjs.mjs without legacy CSS jobs.');
+    }
+    const { text: source } = readText(setup);
+    for (const anchor of [
+      'const processor = postcss([nested()]);',
+      "for (const file of ['annotation_layer_builder.css', 'text_layer_builder.css']) {",
+    ]) {
+      if (source.split(anchor).length !== 2) {
+        fail(`setup-pdfjs.mjs: missing or ambiguous PostCSS anchor: ${anchor}`);
+      }
+    }
+    log('setup-pdfjs.mjs: PDF.js stylesheets use the PostCSS API directly');
+    return;
+  }
   let patched = text;
   let changed = false;
   for (const [label, name] of scripts) {
