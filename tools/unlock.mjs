@@ -1307,6 +1307,13 @@ const QUADRATURE_PATCHED = `  private static let quadrature: [Double] = (0..<seg
     return (segment + offset) / Double(segments)
   }`;
 
+// readest#9475 replaced the quadrature table with midpoint sampling.
+// Anchor the full profile loop, not the similar loop over the held portion.
+const MIDPOINT_ANCHOR = `    for segment in 0..<segments {
+      let s = (Double(segment) + 0.5) / Double(segments)
+      let roll = max(0, (s - Self.curlFold) / (1 - Self.curlFold))
+      let angle = clamp(swing + bend * s * s + away * curl * roll, 0, Double.pi)`;
+
 function patchIosPageFlipModel(root) {
   const file = path.join(
     root,
@@ -1332,14 +1339,18 @@ function patchIosPageFlipModel(root) {
   //
   // The brief window where "moved or deleted after Page Flip shipped" would be
   // mistaken for "feature not yet shipped" is covered by verify.mjs, which
-  // asserts the split form whenever the file is present.
+  // checks the split form or the replacement midpoint loop.
   if (!existsSync(file)) {
     log('PageFlipModel.swift: absent (upstream before Page Flip); nothing to patch');
     return;
   }
 
   const { text: original, eol } = readText(file);
-  if (original.includes(`${MARKER} Split so the type checker`)) {
+  if (!original.includes('quadrature') && original.split(MIDPOINT_ANCHOR).length === 2) {
+    log('PageFlipModel.swift: upstream uses midpoint sampling; no quadrature table to patch');
+    return;
+  }
+  if (original.includes(QUADRATURE_PATCHED)) {
     log('PageFlipModel.swift: quadrature already split (this recipe’s guard)');
     return;
   }

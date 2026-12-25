@@ -566,14 +566,24 @@ if (pageFlipSrc === null) {
   // Upstream tag v0.12.16 predates Page Flip, and the numbered release builds
   // that tag, so an absent file is a legitimate tree — not a silent skip of a
   // patch that should have run. Whenever the file *is* there, the assertions
-  // below hold it to the split form.
+  // below require the split form or the midpoint loop introduced in readest#9475.
   ok('PageFlipModel.swift: absent on this upstream ref (pre-Page Flip); nothing to assert');
 } else {
   const text = lf(pageFlipSrc);
   const start = text.indexOf('private static let quadrature: [Double]');
   const body = start === -1 ? '' : text.slice(start, text.indexOf('\n  }', start));
   if (start === -1) {
-    fail('PageFlipModel.swift: the quadrature table is gone; update tools/verify.mjs');
+    const midpoint = `    for segment in 0..<segments {
+      let s = (Double(segment) + 0.5) / Double(segments)
+      let roll = max(0, (s - Self.curlFold) / (1 - Self.curlFold))
+      let angle = clamp(swing + bend * s * s + away * curl * roll, 0, Double.pi)
+      x += cos(angle) / Double(segments)
+      z += sin(angle) / Double(segments)`;
+    if (!text.includes('quadrature') && text.split(midpoint).length === 2) {
+      ok('PageFlipModel.swift: the profile uses midpoint sampling without a quadrature table');
+    } else {
+      fail('PageFlipModel.swift: expected a split quadrature table or a single midpoint profile loop');
+    }
   } else {
     if (body.includes('let segment = Double(i / 2) + 0.5')) {
       ok('PageFlipModel.swift: the quadrature segment index is its own statement');
