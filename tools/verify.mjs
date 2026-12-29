@@ -578,7 +578,10 @@ if (pageFlipSrc === null) {
       let roll = max(0, (s - Self.curlFold) / (1 - Self.curlFold))
       let angle = clamp(swing + bend * s * s + away * curl * roll, 0, Double.pi)
       x += cos(angle) / Double(segments)
-      z += sin(angle) / Double(segments)`;
+      z += sin(angle) / Double(segments)
+      let o = (segment + 1) * 4
+      profile[o] = abs(x) < 1e-10 ? 0 : Float(x)
+      profile[o + 1] = abs(z) < 1e-10 ? 0 : Float(z)`;
     if (!text.includes('quadrature') && text.split(midpoint).length === 2) {
       ok('PageFlipModel.swift: the profile uses midpoint sampling without a quadrature table');
     } else {

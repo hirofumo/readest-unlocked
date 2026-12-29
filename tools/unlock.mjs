@@ -1308,8 +1308,10 @@ const QUADRATURE_PATCHED = `  private static let quadrature: [Double] = (0..<seg
   }`;
 
 // readest#9475 replaced the quadrature table with midpoint sampling.
-// Anchor the full profile loop, not the similar loop over the held portion.
-const MIDPOINT_ANCHOR = `    for segment in 0..<segments {
+// Since readest#9880 edgeScreenX uses the same loop. Only build resets the profile.
+const MIDPOINT_ANCHOR = `    profile[0] = 0
+    profile[1] = 0
+    for segment in 0..<segments {
       let s = (Double(segment) + 0.5) / Double(segments)
       let roll = max(0, (s - Self.curlFold) / (1 - Self.curlFold))
       let angle = clamp(swing + bend * s * s + away * curl * roll, 0, Double.pi)`;
